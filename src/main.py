@@ -118,6 +118,8 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.cur_phase = None
         store.kickoff_taker = None    # 锁定的开球主罚球员 id(每次进入开球时重选)
         store.normal_attacker = None
+        store.normal_guard_id = None
+        store.normal_region = None
         store.defense_guard_id = None
         store.defense_presser_id = None
         store.defense_cover_id = None
@@ -193,6 +195,8 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
 
 def _clear_normal_sticky(store) -> None:
     store.normal_attacker = None
+    store.normal_guard_id = None
+    store.normal_region = None
     store.defense_guard_id = None
     store.defense_presser_id = None
     store.defense_cover_id = None
@@ -203,6 +207,27 @@ def _clear_defensive_roles(store) -> None:
     store.defense_guard_id = None
     store.defense_presser_id = None
     store.defense_cover_id = None
+
+
+def _field_region(context: Context, previous: str | None = None) -> str:
+    """按球的 x 坐标返回 ``danger`` / ``middle`` / ``attack``。
+
+    阵型切换成本高，因此危险区与进攻区在退出时各保留一个小滞回带；球在边界
+    附近来回滚动时，整队不会每帧重新排阵。球不可见时保守回到中场平衡阵型。
+    """
+    ball = context.ball
+    if ball is None:
+        return "middle"
+
+    if previous == "danger" and ball.x <= DANGER_X + FORMATION_REGION_HYSTERESIS_M:
+        return "danger"
+    if previous == "attack" and ball.x >= ATTACK_X - FORMATION_REGION_HYSTERESIS_M:
+        return "attack"
+    if ball.x < DANGER_X:
+        return "danger"
+    if ball.x > ATTACK_X:
+        return "attack"
+    return "middle"
 
 
 def _player_dist_to_ball(context: Context, p: Player) -> float:
@@ -253,6 +278,18 @@ def _select_sticky_role(
     ):
         return preferred[0]
     return best
+
+
+def _select_normal_guard(context: Context, players: list[Player], store) -> Player:
+    """为中场/前场阵型稳定地选择留守门将。"""
+    gx, gy = own_goal(context)
+    guard = _select_sticky_role(
+        players,
+        lambda p: dist(p.pose.x, p.pose.y, gx, gy),
+        getattr(store, "normal_guard_id", None),
+    )
+    store.normal_guard_id = guard.id
+    return guard
 
 
 def _defensive_threat(context: Context):
@@ -372,22 +409,8 @@ def _act_defensive_normal(context: Context, players: list[Player], store) -> Non
             p.support()
 
 
-def _act_normal(context: Context, players: list[Player], store) -> None:
-    """NORMAL:我方半场使用防守阵型，其余保持原有攻击/守门/支援分工。
-
-    ``players`` 是本帧可行动球员(已就绪、pose 已知),这里直接挑角色并执行。
-    """
-    if not players:
-        return
-
-    ball = context.ball
-    if ball is not None and ball.x <= DEFENSE_ACTIVATE_X:
-        store.normal_attacker = None
-        _act_defensive_normal(context, players, store)
-        return
-
-    _clear_defensive_roles(store)
-
+def _act_balanced_normal(context: Context, players: list[Player], store) -> None:
+    """中场阵型：一人追球、一人守门、一人补防/接应。"""
     attacker = _select_closest_attacker(
         context, players, getattr(store, "normal_attacker", None),
     )
@@ -398,15 +421,82 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
     # guard:剩下人里离己方门最近者(如还有人)
     rest = [p for p in players if p is not attacker]
     if rest:
-        gx, gy = own_goal(context)
-        guard = min(rest, key=lambda p: dist(p.pose.x, p.pose.y, gx, gy))
-        guard.guard()  
+        guard = _select_normal_guard(context, rest, store)
+        guard.guard()
         rest = [p for p in rest if p is not guard]
 
     # support:其余全部
     for p in rest:
         p.action = "support"
         p.support()
+
+
+def _attacking_support_target(context: Context) -> tuple[float, float] | None:
+    """前场支援点：在球前方的另一侧边路，保持球队的进攻宽度。"""
+    ball = context.ball
+    if ball is None:
+        return None
+    side = -1.0 if ball.y >= 0.0 else 1.0
+    return clamp_inside_field(
+        context,
+        ball.x + ATTACK_SUPPORT_AHEAD_M,
+        ball.y + side * ATTACK_SUPPORT_LATERAL_M,
+        margin=FORMATION_FIELD_MARGIN_M,
+    )
+
+
+def _act_attacking_normal(context: Context, players: list[Player], store) -> None:
+    """前场阵型：一人抢球、一人留守门前、一人前插到边路接应。"""
+    attacker = _select_closest_attacker(
+        context, players, getattr(store, "normal_attacker", None),
+    )
+    store.normal_attacker = attacker.id
+    attacker.action = "attack"
+    attacker.attack()
+
+    rest = [p for p in players if p is not attacker]
+    if rest:
+        guard = _select_normal_guard(context, rest, store)
+        guard.guard()
+        rest = [p for p in rest if p is not guard]
+
+    target = _attacking_support_target(context)
+    for p in rest:
+        p.action = "attack:support"
+        p.move_to_position(target)
+
+
+def _act_normal(context: Context, players: list[Player], store) -> None:
+    """NORMAL 三分区阵型：危险区防守、中场平衡、前场压上。"""
+    if not players:
+        return
+
+    ball = context.ball
+    if ball is None:
+        # 球暂时不可见时不继续按旧目标冲刺；保留一名门将，其余静止等待下一帧观测。
+        store.normal_region = "middle"
+        guard = _select_normal_guard(context, players, store)
+        guard.guard()
+        for p in players:
+            if p is not guard:
+                p.action = "normal:no_ball"
+                p.stop()
+        return
+
+    region = _field_region(context, getattr(store, "normal_region", None))
+    store.normal_region = region
+
+    if region == "danger":
+        store.normal_attacker = None
+        store.normal_guard_id = None
+        _act_defensive_normal(context, players, store)
+        return
+
+    _clear_defensive_roles(store)
+    if region == "attack":
+        _act_attacking_normal(context, players, store)
+    else:
+        _act_balanced_normal(context, players, store)
 
 
 def _act_our_kickoff(context: Context, players: list[Player], store) -> None:

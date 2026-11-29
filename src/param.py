@@ -44,6 +44,14 @@ KICK_ENTER_M = 2.0             # 距球小于该值进入踢球状态
 KICK_EXIT_M = 2.5              # 踢球中距球大于该值才退出踢球状态
 CHASE_BEHIND_M = 0.35          # 追球时站到球后方的距离
 
+# 球落在对方门前/门内时，普通的追球点可能离球门结构过近，导致球员被门柱或球网卡住。
+# 以下距离均相对场地实际尺寸计算：默认 14 m 场地中，触发区约为 x > 4.5 m、
+# 且在球门两柱之间。恢复点留在球的己方侧，并启用球门避障。
+CHASE_GOAL_MOUTH_TRIGGER_FROM_LINE_M = 2.5
+CHASE_GOAL_MOUTH_LATERAL_MARGIN_M = 0.15
+CHASE_GOAL_ESCAPE_BEHIND_M = 0.8
+CHASE_GOAL_FIELD_MARGIN_M = 0.35
+
 
 # ======================================================================
 # Player 技术动作参数：守门 / 支援 
@@ -64,8 +72,18 @@ SUPPORT_DIST_M = 3.0
 
 ATTACKER_KEEP_DIST_MARGIN_M = 0.3  # 防止 Attacker 选择产生震荡
 
-# 球进入我方半场后启用“逼抢 + 补位 + 守门”防守阵型。
-DEFENSE_ACTIVATE_X = 0.0
+# NORMAL 三分区阵型。球在危险区时优先压缩防守；在进攻区时增加前场接应。
+# 两个边界相差远大于滞回距离，避免中场附近频繁切换全队阵型。
+DANGER_X = -2.5
+ATTACK_X = 2.5
+FORMATION_REGION_HYSTERESIS_M = 0.35
+
+# 前场支援者站在球的前方、另一侧边路，制造传球角度，同时限制在场内。
+ATTACK_SUPPORT_AHEAD_M = 1.5
+ATTACK_SUPPORT_LATERAL_M = 1.6
+FORMATION_FIELD_MARGIN_M = 0.35
+
+# 危险区采用“逼抢 + 补位 + 守门”防守阵型。
 DEFENSE_ROLE_KEEP_MARGIN_M = 0.45  # 防守角色切换需明显更优，避免每帧换人
 
 # 补位者盯防离己方球门更近、同时更接近球的对手，并保持在球的己方一侧。

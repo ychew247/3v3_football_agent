@@ -1,5 +1,5 @@
 [python]
-# pip_repos = ["https://pypi.tuna.tsinghua.edu.cn/simple"]
+pip_repos = ["https://pypi.tuna.tsinghua.edu.cn/simple"]
 obfuscation = false
 
 [python.dependencies]

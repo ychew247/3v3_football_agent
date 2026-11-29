@@ -83,6 +83,42 @@ def _behind_ball(
     return (ball_x - ux * offset, ball_y - uy * offset)   # 背离 aim 退 offset
 
 
+def _opponent_goal_escape_target(
+    context: Context,
+    ball,
+    aim: tuple[float, float],
+) -> tuple[float, float] | None:
+    """在对方门口追球时，返回位于场内的安全接近点。
+
+    常规 ``_behind_ball`` 是相对射门目标的通用几何计算，无法得知球门边界。
+    当球已经接近或越过对方门线、且仍在两柱之间时，改用更深的球后方点；
+    这样机器人会先从球门结构中退出，再重新评估是否可以踢球。
+    """
+    field = context.field
+    half_length = field.length / 2.0
+    half_goal_width = field.goal_width / 2.0
+    in_goal_lane = (
+        abs(ball.y) <= max(0.0, half_goal_width - CHASE_GOAL_MOUTH_LATERAL_MARGIN_M)
+    )
+    near_opponent_goal = (
+        ball.x >= half_length - CHASE_GOAL_MOUTH_TRIGGER_FROM_LINE_M
+    )
+
+    # 只处理朝 +x（对方球门）进攻的接近动作；传向身后等自定义目标不套用此恢复逻辑。
+    if not (near_opponent_goal and in_goal_lane and aim[0] > ball.x):
+        return None
+
+    target_x, target_y = _behind_ball(
+        ball.x,
+        ball.y,
+        aim,
+        max(CHASE_BEHIND_M, CHASE_GOAL_ESCAPE_BEHIND_M),
+    )
+    # 若球已经压线或进入球门，保证接近点仍在门线以内的比赛场地中。
+    target_x = min(target_x, half_length - CHASE_GOAL_FIELD_MARGIN_M)
+    return (target_x, target_y)
+
+
 class Player:
     """单个球员的 handle。可以在这里加入新的技术动作。
     """
@@ -589,9 +625,19 @@ class Player:
             self.kick(kick_direction, kick_power)
         else:
             self.release_kick()
-            self.walk_to(
-                _behind_ball(ball.x, ball.y, kick_target, CHASE_BEHIND_M)
+            goal_escape_target = _opponent_goal_escape_target(
+                self.context, ball, kick_target,
             )
+            if goal_escape_target is not None:
+                # 此处同时把球和机器人（因此也包括球门结构）纳入规划，避免从球网/门柱
+                # 中直穿；目标距球 0.8 m，仍在可进入踢球迟滞范围内。
+                self.walk_to(
+                    goal_escape_target, avoid_ball=True, avoid_robots=True,
+                )
+            else:
+                self.walk_to(
+                    _behind_ball(ball.x, ball.y, kick_target, CHASE_BEHIND_M)
+                )
 
     def guard(self) -> None:
         """守门：固定在门前纵向位置，按可见球的横向位置小范围移动。
